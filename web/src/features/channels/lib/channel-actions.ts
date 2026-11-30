@@ -26,6 +26,7 @@ import { getServerMessage } from '@/lib/server-error-message'
 import {
   copyChannel,
   deleteChannel,
+  pingChannel,
   testChannel,
   updateChannel,
   updateChannelStatus,
@@ -346,6 +347,44 @@ export async function handleTestChannel(
       })
     }
     onTestComplete?.(false, undefined, errorMsg)
+  }
+}
+
+/**
+ * Measure TCP connect latency to a channel's base URL host (ping). This is a
+ * pure network measurement, distinct from handleTestChannel's model request:
+ * nothing is persisted, so callers re-measure on demand each time.
+ */
+export async function handlePingChannel(
+  id: number,
+  options?: { channelName?: string },
+  onPingComplete?: (success: boolean, latencyMs?: number, error?: string) => void
+): Promise<void> {
+  const target = getChannelTestLabel(options)
+  try {
+    const response = await pingChannel(id)
+    if (response.success) {
+      const latencyMs = response.data?.latency_ms
+      onPingComplete?.(true, latencyMs)
+    } else {
+      const errorMsg =
+        getServerMessage(response) || i18next.t(ERROR_MESSAGES.PING_FAILED)
+      handleServerError(response, undefined, {
+        title: i18next.t('{{target}} ping failed', { target }),
+        description: errorMsg,
+      })
+      onPingComplete?.(false, undefined, errorMsg)
+    }
+  } catch (_error: unknown) {
+    const err = _error as { response?: { data?: unknown } }
+    const errorMsg =
+      getServerMessage(err?.response?.data) ||
+      i18next.t(ERROR_MESSAGES.PING_FAILED)
+    handleServerError(_error, undefined, {
+      title: i18next.t('{{target}} ping failed', { target }),
+      description: errorMsg,
+    })
+    onPingComplete?.(false, undefined, errorMsg)
   }
 }
 

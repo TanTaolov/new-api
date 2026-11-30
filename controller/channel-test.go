@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -951,6 +953,66 @@ func TestChannel(c *gin.Context) {
 		"success": true,
 		"message": "",
 		"time":    consumedTime,
+	})
+}
+
+// pingDialTarget derives a TCP dial target (host:port) from a channel base
+// URL, defaulting the port from the URL scheme when none is given.
+func pingDialTarget(baseURL string) (string, error) {
+	baseURL = strings.TrimSpace(baseURL)
+	if baseURL == "" {
+		return "", errors.New("channel has no base URL to ping")
+	}
+	if !strings.Contains(baseURL, "://") {
+		baseURL = "https://" + baseURL
+	}
+	parsed, err := url.Parse(baseURL)
+	if err != nil || parsed.Host == "" {
+		return "", errors.New("channel base URL is not a valid host")
+	}
+	if parsed.Port() != "" {
+		return parsed.Host, nil
+	}
+	port := "443"
+	if parsed.Scheme == "http" {
+		port = "80"
+	}
+	return net.JoinHostPort(parsed.Hostname(), port), nil
+}
+
+// PingChannel measures pure TCP connect latency to the channel's base URL
+// host. Unlike TestChannel, it sends no model request and persists nothing;
+// the client re-measures on demand each time it is called.
+func PingChannel(c *gin.Context) {
+	channelId, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	channel, err := model.CacheGetChannel(channelId)
+	if err != nil {
+		channel, err = model.GetChannelById(channelId, true)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	}
+	target, err := pingDialTarget(channel.GetBaseURL())
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
+		return
+	}
+	tik := time.Now()
+	conn, err := net.DialTimeout("tcp", target, 5*time.Second)
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
+		return
+	}
+	_ = conn.Close()
+	latencyMs := time.Since(tik).Milliseconds()
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data": gin.H{"latency_ms": latencyMs},
 	})
 }
 

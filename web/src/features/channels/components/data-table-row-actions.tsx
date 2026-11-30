@@ -24,6 +24,7 @@ import {
   Pencil,
   PlugZap,
   Gauge,
+  Signal,
   DollarSign,
   Download,
   Copy,
@@ -66,11 +67,13 @@ import {
 import {
   channelsQueryKeys,
   handleDeleteChannel,
+  handlePingChannel,
   handleTestChannel,
   handleToggleChannelStatus,
   isChannelEnabled,
   isMultiKeyChannel,
 } from '../lib'
+import { usePingResult, usePingStore } from '../lib/ping-store'
 import type { Channel } from '../types'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
 import { useChannels } from './channels-provider'
@@ -91,6 +94,8 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
   const [isTesting, setIsTesting] = useState(false)
   const [isTogglingStatus, setIsTogglingStatus] = useState(false)
+  const pingResult = usePingResult(channel.id)
+  const setPingResult = usePingStore((s) => s.setResult)
 
   const isEnabled = isChannelEnabled(channel)
   const isMultiKey = isMultiKeyChannel(channel)
@@ -120,6 +125,22 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
     } finally {
       setIsTesting(false)
     }
+  }
+
+  const handleDirectPing = async (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation()
+    setPingResult(channel.id, { status: 'pinging' })
+    await handlePingChannel(
+      channel.id,
+      { channelName: channel.name },
+      (success, latencyMs, error) => {
+        setPingResult(channel.id, {
+          status: success ? 'success' : 'error',
+          latencyMs,
+          error,
+        })
+      }
+    )
   }
 
   const handleQueryBalance = () => {
@@ -228,6 +249,29 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
             <PlugZap className='size-4' />
           </TooltipTrigger>
           <TooltipContent>{t('Test Channel Connection')}</TooltipContent>
+        </Tooltip>
+      )}
+
+      {layout === 'card' && (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant='ghost'
+                size='icon-sm'
+                onClick={handleDirectPing}
+                disabled={pingResult.status === 'pinging'}
+                aria-label={t('Ping Latency')}
+              />
+            }
+          >
+            {pingResult.status === 'pinging' ? (
+              <Loader2 className='size-4 animate-spin' />
+            ) : (
+              <Signal className='size-4' />
+            )}
+          </TooltipTrigger>
+          <TooltipContent>{t('Ping Latency')}</TooltipContent>
         </Tooltip>
       )}
 

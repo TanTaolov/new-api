@@ -370,6 +370,7 @@ export const ERROR_MESSAGES = {
   DELETE_FAILED: 'Failed to delete channel',
   TEST_FAILED: 'Failed to test channel',
   BALANCE_QUERY_FAILED: 'Failed to query balance',
+  PING_FAILED: 'Failed to ping channel',
   FETCH_MODELS_FAILED: 'Failed to fetch models',
 } as const
 

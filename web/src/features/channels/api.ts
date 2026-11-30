@@ -39,6 +39,7 @@ import type {
   Channel,
   ChannelBalanceResponse,
   ChannelOpsResponse,
+  ChannelPingResponse,
   ChannelTestResponse,
   CopyChannelParams,
   CopyChannelResponse,
@@ -349,6 +350,15 @@ export async function testChannel(
     `/api/channel/test/${id}`,
     channelActionConfig({ params })
   )
+  return res.data
+}
+
+/**
+ * Measure TCP connect latency to a channel's base URL host. Unlike
+ * testChannel, this sends no model request and the result is not persisted.
+ */
+export async function pingChannel(id: number): Promise<ChannelPingResponse> {
+  const res = await api.get(`/api/channel/${id}/ping`, channelActionConfig())
   return res.data
 }
 

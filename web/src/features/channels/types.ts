@@ -242,6 +242,14 @@ export interface ChannelTestResponse {
   }
 }
 
+export interface ChannelPingResponse {
+  success: boolean
+  message?: string
+  data?: {
+    latency_ms?: number
+  }
+}
+
 export interface ChannelBalanceResponse {
   success: boolean
   message?: string

@@ -21,10 +21,11 @@ import { memo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { GroupBadge } from '@/components/group-badge'
-import { StatusBadgeTypeContext } from '@/components/status-badge'
+import { StatusBadge, StatusBadgeTypeContext } from '@/components/status-badge'
 
 import { CHANNEL_STATUS } from '../constants'
-import { isTagAggregateRow, parseGroupsList } from '../lib'
+import { formatResponseTime, getResponseTimeConfig, isTagAggregateRow, parseGroupsList } from '../lib'
+import { usePingResult } from '../lib/ping-store'
 import type { Channel } from '../types'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
 import { useChannels } from './channels-provider'
@@ -52,6 +53,7 @@ function ChannelCardComponent({
   const { sensitiveVisible } = useChannels()
   const isTagRow = isTagAggregateRow(row.original)
   const cells = row.getAllCells()
+  const pingResult = usePingResult(row.original.id)
 
   const renderCell = (id: string) => {
     const cell = cells.find((c) => c.column.id === id)
@@ -153,6 +155,28 @@ function ChannelCardComponent({
                 </dd>
               </div>
             </dl>
+          {!isTagRow && pingResult.status !== 'idle' && (
+            <dl className='col-span-3 grid grid-cols-[auto_1fr] items-baseline gap-x-3'>
+              <dt className={labelClass}>{t('Ping Latency')}</dt>
+              <dd className='min-w-0'>
+                {pingResult.status === 'pinging' ? (
+                  <span className='text-muted-foreground text-xs'>
+                    {t('Testing...')}
+                  </span>
+                ) : pingResult.status === 'error' ? (
+                  <span className='text-destructive text-xs'>{t('Failed')}</span>
+                ) : (
+                  <StatusBadge
+                    label={formatResponseTime(pingResult.latencyMs ?? 0, t)}
+                    variant={getResponseTimeConfig(pingResult.latencyMs ?? 0).variant}
+                    size='sm'
+                    copyable={false}
+                    className='-ml-0.5'
+                  />
+                )}
+              </dd>
+            </dl>
+          )}
           </div>
         </StatusBadgeTypeContext.Provider>
 
