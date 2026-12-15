@@ -14,12 +14,6 @@ type smtpAutoAuth struct {
 	mech string
 }
 
-func AutoSMTPAuth(username, password string) smtp.Auth {
-	settings := smtpSettingsSnapshot()
-	settings.username, settings.password = username, password
-	return &smtpAutoAuth{smtpSettings: settings}
-}
-
 func (a *smtpAutoAuth) Start(server *smtp.ServerInfo) (string, []byte, error) {
 	useLoginAuth := a.forceLogin
 	if !useLoginAuth && (isOutlookServer(a.username) || slices.Contains(EmailLoginAuthServerList, a.server)) {

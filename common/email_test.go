@@ -369,7 +369,8 @@ func TestSMTPPlainAuthRejectsRemotePlaintextConnection(t *testing.T) {
 	client, err := smtp.NewClient(conn, SMTPServer)
 	require.NoError(t, err)
 
-	err = client.Auth(AutoSMTPAuth(SMTPAccount, SMTPToken))
+	settings := smtpSettingsSnapshot()
+	err = client.Auth(&smtpAutoAuth{smtpSettings: settings})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "unencrypted connection")
 
