@@ -21,7 +21,7 @@ import (
 func MidjourneyErrorWrapper(code int, desc string) *taskdto.MidjourneyResponse {
 	return &taskdto.MidjourneyResponse{
 		Code:        code,
-		Description: desc,
+		Description: common.PublicErrorText(desc),
 	}
 }
 
@@ -60,7 +60,7 @@ func MidjourneyErrorWithStatusCodeWrapper(code int, desc string, statusCode int)
 //}
 
 func ClaudeErrorWrapper(err error, code string, statusCode int) *dto.ClaudeErrorWithStatusCode {
-	text := err.Error()
+	text := common.PublicError(err).Error()
 	lowerText := strings.ToLower(text)
 	if !strings.HasPrefix(lowerText, "get file base64 from url") {
 		if strings.Contains(lowerText, "post") || strings.Contains(lowerText, "dial") || strings.Contains(lowerText, "http") {
@@ -84,6 +84,71 @@ func ClaudeErrorWrapperLocal(err error, code string, statusCode int) *dto.Claude
 	return claudeErr
 }
 
+const UpstreamInsufficientQuotaMessage = "上游额度不足,联系管理员补充"
+
+// isUpstreamInsufficientQuotaMessage 判断上游返回的错误状态码或文本是否命中
+// “403 + 用户额度不足, 剩余额度:”特征，避免把上游额度不足误报为本地用户额度不足。
+func isUpstreamInsufficientQuotaMessage(statusCode int, message string) bool {
+	if !strings.Contains(message, "用户额度不足") || !strings.Contains(message, "剩余额度:") {
+		return false
+	}
+	return statusCode == http.StatusForbidden || strings.Contains(message, "status_code=403")
+}
+
+// rewriteUpstreamQuotaError 将错误对象中的展示文案和底层错误同步替换为统一的上游额度提示，
+// 确保日志、渠道禁用原因以及 OpenAI/Claude 协议响应保持一致。
+func rewriteUpstreamQuotaError(err *types.NewAPIError) *types.NewAPIError {
+	if err == nil {
+		return nil
+	}
+	err.Err = errors.New(UpstreamInsufficientQuotaMessage)
+	switch relayErr := err.RelayError.(type) {
+	case types.OpenAIError:
+		relayErr.Message = UpstreamInsufficientQuotaMessage
+		err.RelayError = relayErr
+	case types.ClaudeError:
+		relayErr.Message = UpstreamInsufficientQuotaMessage
+		err.RelayError = relayErr
+	}
+	return err
+}
+
+// NormalizeUpstreamQuotaError 在中继错误分流与日志记录前统一规范化来自上游的 403 额度不足错误。
+// 仅处理 RelayErrorSource 为 "upstream" 的错误，避免误改本地用户的额度不足提示。
+func NormalizeUpstreamQuotaError(err *types.NewAPIError) *types.NewAPIError {
+	if err == nil || RelayErrorSource(err) != "upstream" {
+		return err
+	}
+	if isUpstreamInsufficientQuotaMessage(err.StatusCode, err.Error()) {
+		return rewriteUpstreamQuotaError(err)
+	}
+	switch relayErr := err.RelayError.(type) {
+	case types.OpenAIError:
+		if isUpstreamInsufficientQuotaMessage(err.StatusCode, relayErr.Message) {
+			return rewriteUpstreamQuotaError(err)
+		}
+	case types.ClaudeError:
+		if isUpstreamInsufficientQuotaMessage(err.StatusCode, relayErr.Message) {
+			return rewriteUpstreamQuotaError(err)
+		}
+	}
+	return err
+}
+
+// NormalizeUpstreamQuotaTaskError 对异步任务渠道返回的上游 403 额度不足错误进行同样替换，
+// 跳过本地校验或预扣费产生的 LocalError。
+func NormalizeUpstreamQuotaTaskError(taskErr *taskdto.TaskError) *taskdto.TaskError {
+	if taskErr == nil || taskErr.LocalError {
+		return taskErr
+	}
+	if isUpstreamInsufficientQuotaMessage(taskErr.StatusCode, taskErr.Message) ||
+		(taskErr.Error != nil && isUpstreamInsufficientQuotaMessage(taskErr.StatusCode, taskErr.Error.Error())) {
+		taskErr.Message = UpstreamInsufficientQuotaMessage
+		taskErr.Error = errors.New(UpstreamInsufficientQuotaMessage)
+	}
+	return taskErr
+}
+
 func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool) (newApiErr *types.NewAPIError) {
 	newApiErr = types.InitOpenAIError(types.ErrorCodeBadResponseStatusCode, resp.StatusCode)
 
@@ -104,6 +169,9 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 
 	err = common.Unmarshal(responseBody, &errResponse)
 	if err != nil {
+		if isUpstreamInsufficientQuotaMessage(resp.StatusCode, responseBodyText) {
+			return rewriteUpstreamQuotaError(types.NewOpenAIError(errors.New(UpstreamInsufficientQuotaMessage), types.ErrorCodeBadResponseStatusCode, resp.StatusCode))
+		}
 		if showBodyWhenFail {
 			newApiErr.Err = buildErrWithBody("")
 		} else {
@@ -118,6 +186,9 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 		oaiError := errResponse.TryToOpenAIError()
 		if oaiError != nil {
 			newApiErr = types.WithOpenAIError(*oaiError, resp.StatusCode)
+			if isUpstreamInsufficientQuotaMessage(resp.StatusCode, newApiErr.Error()) || isUpstreamInsufficientQuotaMessage(resp.StatusCode, responseBodyText) {
+				return rewriteUpstreamQuotaError(newApiErr)
+			}
 			if showBodyWhenFail {
 				newApiErr.Err = buildErrWithBody(newApiErr.Error())
 			}
@@ -125,6 +196,9 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 		}
 	}
 	message := errResponse.ToMessage()
+	if isUpstreamInsufficientQuotaMessage(resp.StatusCode, message) || isUpstreamInsufficientQuotaMessage(resp.StatusCode, responseBodyText) {
+		return rewriteUpstreamQuotaError(types.NewOpenAIError(errors.New(UpstreamInsufficientQuotaMessage), types.ErrorCodeBadResponseStatusCode, resp.StatusCode))
+	}
 	if message == "" {
 		// The body parsed as JSON but carried no usable error message; log the
 		// raw body so the upstream failure remains diagnosable.
@@ -200,10 +274,10 @@ func TaskErrorWrapperLocal(err error, code string, statusCode int) *taskdto.Task
 // TaskErrorWrapper masks the upstream addresses of the task channel in network
 // errors; see common.MaskSensitiveInfo.
 func TaskErrorWrapper(err error, code string, statusCode int, upstreamURLs ...string) *taskdto.TaskError {
-	text := err.Error()
-	lowerText := strings.ToLower(text)
+	text := common.PublicError(err).Error()
+	lowerText := strings.ToLower(err.Error())
 	if strings.Contains(lowerText, "post") || strings.Contains(lowerText, "dial") || strings.Contains(lowerText, "http") {
-		common.SysLog(common.LogText("error: %s", text))
+		common.SysLog(common.LogText("error: %s", common.MaskSensitiveInfo(err.Error(), upstreamURLs...)))
 		//text = "请求上游地址失败"
 		text = common.MaskSensitiveInfo(text, upstreamURLs...)
 	}
@@ -219,14 +293,21 @@ func TaskErrorWrapper(err error, code string, statusCode int, upstreamURLs ...st
 }
 
 // TaskErrorFromAPIError 将 PreConsumeBilling 返回的 NewAPIError 转换为 TaskError。
+// 保留原始 NewAPIError（含错误码、skipRetry 与 recordErrorLog 语义），
+// 并在错误来源为本机时标记 LocalError，避免被任务重试和渠道错误处理误判为上游失败。
 func TaskErrorFromAPIError(apiErr *types.NewAPIError) *taskdto.TaskError {
 	if apiErr == nil {
 		return nil
 	}
+	cause := apiErr.Err
+	if cause == nil {
+		cause = errors.New(apiErr.Error())
+	}
 	return &taskdto.TaskError{
 		Code:       string(apiErr.GetErrorCode()),
-		Message:    apiErr.Err.Error(),
+		Message:    common.PublicError(cause).Error(),
 		StatusCode: apiErr.StatusCode,
-		Error:      apiErr.Err,
+		LocalError: RelayErrorSource(apiErr) == "local",
+		Error:      apiErr,
 	}
 }
